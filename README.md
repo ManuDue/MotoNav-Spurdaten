@@ -1,6 +1,6 @@
 # MotoNav-Spurdaten
 
-Spurangaben aus OpenStreetMap (`turn:lanes`, `destination:lanes`) für Deutschland, die 16 Bundesländer, Österreich, die Schweiz und Liechtenstein. Die Dateien liegen im Release [`lanes-data`](../../releases/tag/lanes-data).
+Spurangaben aus OpenStreetMap (`turn:lanes`, `destination:lanes`) für Deutschland, die 16 Bundesländer, Österreich, die Schweiz und Liechtenstein. Die Dateien liegen im Release [`lanes-data`](../../releases/tag/lanes-data). Ein Workflow erneuert sie jeden Monat am 5.; den aktuellen Datenstand zeigt [STAND.md](STAND.md).
 
 ## Format
 

@@ -1,0 +1,117 @@
+# Lane data for the lane assistant: once a month from the free Geofabrik extracts.
+# The map tiles and the BRouter data leave out the lane arrows, so MotoNav loads one small file
+# per region from the release "lanes-data". Data © OpenStreetMap contributors, ODbL.
+name: Spurdaten
+
+on:
+  schedule:
+    - cron: "17 3 5 * *"   # on the 5th of every month, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  lanes:
+    runs-on: ubuntu-latest
+    # Germany: about 4.5 GB download, at Geofabrik's pace (about 1 MB/s) more than an hour.
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      # One region after the other, to be gentle on Geofabrik. Each region gets its own runner,
+      # whose 14 GB disk holds one country extract (not all of Europe at once).
+      max-parallel: 1
+      matrix:
+        region:
+          # name = region id in MotoNav, path = Geofabrik path.
+          # Germany is loaded once; its 16 states are cut from it (see "states" below) instead
+          # of downloading the same data a second time.
+          - { name: germany, path: europe/germany, states: true }
+          - { name: austria, path: europe/austria }
+          - { name: switzerland, path: europe/switzerland }
+          - { name: liechtenstein, path: europe/liechtenstein }
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Werkzeuge installieren
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q osmium-tool
+          pip install --quiet osmium shapely numpy
+
+      - name: Geofabrik-Auszug laden
+        run: |
+          curl -sSfL -A "MotoNav-lanes (GitHub Actions)" -o region.osm.pbf \
+            "https://download.geofabrik.de/${{ matrix.region.path }}-latest.osm.pbf"
+          ls -lh region.osm.pbf
+
+      - name: Wege mit Spurangaben herausfiltern
+        run: |
+          osmium tags-filter region.osm.pbf \
+            w/turn:lanes w/turn:lanes:forward w/turn:lanes:backward w/turn:lanes:both_ways \
+            w/destination:lanes w/destination:lanes:forward w/destination:lanes:backward \
+            w/destination:ref:lanes \
+            -o filtered.osm.pbf
+          ls -lh filtered.osm.pbf
+
+      - name: Spurdatei und Bericht erzeugen
+        run: |
+          mkdir -p out
+          python tools/extract.py --region "${{ matrix.region.name }}" \
+            filtered.osm.pbf region.osm.pbf \
+            --out "out/lanes-${{ matrix.region.name }}.jsonl.gz" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Bundesländer ausschneiden
+        if: matrix.region.states
+        run: |
+          states="baden-wuerttemberg bayern berlin brandenburg bremen hamburg hessen
+            mecklenburg-vorpommern niedersachsen nordrhein-westfalen rheinland-pfalz saarland
+            sachsen sachsen-anhalt schleswig-holstein thueringen"
+          mkdir -p poly
+          for s in $states; do
+            curl -sSfL -A "MotoNav-lanes (GitHub Actions)" -o "poly/$s.poly" \
+              "https://download.geofabrik.de/${{ matrix.region.path }}/$s.poly"
+          done
+          # Split the finished Germany lane file by the state borders. Cutting the full extract
+          # with osmium extract ran the runner out of memory.
+          python tools/split.py "out/lanes-${{ matrix.region.name }}.jsonl.gz" poly \
+            --prefix "${{ matrix.region.name }}" --out out
+          ls -lh out
+
+      - name: Im Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view lanes-data > /dev/null 2>&1; then
+            gh release create lanes-data --prerelease --latest=false --title "Spurdaten" \
+              --notes "Spurangaben (turn:lanes, destination:lanes) je Region für den Spurassistenten, monatlich aus den Geofabrik-Auszügen erzeugt. Daten © OpenStreetMap-Mitwirkende, ODbL 1.0 (https://www.openstreetmap.org/copyright)."
+          fi
+          gh release upload lanes-data out/*.jsonl.gz --clobber
+
+  # A commit every month also keeps the schedule alive: GitHub switches it off in public
+  # repositories after 60 days without one, and release uploads do not count.
+  status:
+    needs: lanes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Übersicht einchecken
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out
+          gh release download lanes-data -D out -p '*.jsonl.gz'
+          python3 tools/status.py out > STAND.md
+          git add STAND.md
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Stand der Spurdaten aktualisiert"
+          git push
